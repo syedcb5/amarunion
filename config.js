@@ -3,5 +3,5 @@
 //   supabaseKey : the "anon public" key (safe to publish; protected by row level security)
 //   siteUrl     : optional, e.g. https://amarunion.org/  (used inside admit-card QR codes)
 // Leave supabaseUrl/supabaseKey EMPTY to run in LOCAL TEST MODE: data stays in this browser only,
-// with demo data, and the website and admin panel share it when served from the same origin.
+// starting empty (the admin panel asks for the first System Admin); website and admin share it on the same origin.
 window.AU_CONFIG={supabaseUrl:'',supabaseKey:'',siteUrl:''};
