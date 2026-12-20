@@ -203,6 +203,9 @@ create or replace function public.submit_application(kind text, payload jsonb) r
 declare e jsonb; pr jsonb; n text; pre text; seqn int; did text; d jsonb; bc text; ed text:=coalesce(payload->>'ed','');
 begin
   if length(payload::text)>900000 then raise exception 'invalid'; end if;
+  -- photo and document must be real picture data: they are shown as images in the admin panel
+  if coalesce(payload->>'photo','')<>'' and payload->>'photo' !~ '^data:image/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$' then raise exception 'invalid'; end if;
+  if coalesce(payload->>'bc','') not in ('','PDF') and payload->>'bc' !~ '^data:image/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$' then raise exception 'invalid'; end if;
   if kind in ('scholar','edu') then
     select data into e from docs where coll='ed' and id=ed;
     select data into pr from docs where coll='prog' and id=e->>'prog';

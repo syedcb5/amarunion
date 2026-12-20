@@ -419,7 +419,7 @@ async saveProfile(d,u,p){const me=saveProfile(d,u,p);const s=L.get();const i=(s.
 async cashDeposit(d,u,ids,acc,dd,ref){const T=cashDeposit(d,u,ids,acc,dd,ref);const s=L.get();T.forEach(t=>{const i=(s.tx||[]).findIndex(x=>x.id==t.id);if(i>=0)s.tx[i]={...t}});L.put(s);return T.map(txPub)},
 async load(){return L.get()},async save(d){L.put(d)},async getBc(x){return x.bc||''},async createUser(){throw new Error('local mode')}};
 /* ---------------- CLOUD driver (Supabase REST) ---------------- */
-let SNAP={},Q=Promise.resolve();
+let SNAP={},PREV=null,Q=Promise.resolve();
 const tk=()=>sessionStorage.getItem('au_tok');
 async function rest(path,o,t){o=o||{};
  const go=async tok=>{const r=await fetch(C.supabaseUrl+path,{...o,headers:{apikey:C.supabaseKey,Authorization:'Bearer '+(tok||C.supabaseKey),'Content-Type':'application/json',...(o.headers||{})}});const x=await r.text();if(!r.ok){let m=x;try{const j=JSON.parse(x);m=j.message||j.msg||j.error_description||x}catch(e){}const er=new Error(m);er.status=r.status;throw er}return x?JSON.parse(x):null};
@@ -431,7 +431,13 @@ async function push(d){const t=tk(),up=[],del=[],seen={};
  const add=(coll,id,obj)=>{const key=coll+'|'+id,s=ser(obj);seen[key]=1;if(SNAP[key]!==s)up.push({coll,id,s,key})};
  ARR.forEach(k=>(d[k]||[]).forEach(x=>{if(!x.id)x.id=IDS();add(k,x.id,x)}));ONE.forEach(k=>add(k,'main',d[k]));
  for(const key in SNAP)if(!seen[key]&&!key.startsWith('u|')&&!(d.users||[]).some(u=>'u|'+u.id==key))del.push(key);
- for(let i=0;i<up.length;i+=100){const b=up.slice(i,i+100);await rest('/rest/v1/docs?on_conflict=coll,id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:'['+b.map(u=>JSON.stringify({coll:u.coll,id:String(u.id),data:JSON.parse(u.s)})).join(',')+']'},t);b.forEach(u=>{SNAP[u.key]=u.s})}
+ /* log rows go in their own plain insert: staff may add to the log but not read it, and an upsert (on_conflict) needs read access */
+ const lgs=up.filter(u=>u.coll=='log'),docs=up.filter(u=>u.coll!='log');
+ for(let i=0;i<docs.length;i+=100){const b=docs.slice(i,i+100);await rest('/rest/v1/docs?on_conflict=coll,id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:'['+b.map(u=>JSON.stringify({coll:u.coll,id:String(u.id),data:JSON.parse(u.s)})).join(',')+']'},t);b.forEach(u=>{SNAP[u.key]=u.s})}
+ if(lgs.length){const put=L=>rest('/rest/v1/docs',{method:'POST',headers:{Prefer:'return=minimal'},body:'['+L.map(u=>JSON.stringify({coll:'log',id:String(u.id),data:JSON.parse(u.s)})).join(',')+']'},t);
+  /* 409: the row already arrived, only its answer was lost (weak connection) */
+  try{await put(lgs)}catch(e){if(e.status!=409)throw e;for(const u of lgs)try{await put([u])}catch(e2){if(e2.status!=409)throw e2}}
+  lgs.forEach(u=>{SNAP[u.key]=u.s})}
  for(const key of del){if(key.startsWith('u|'))continue;const p=key.indexOf('|');await rest('/rest/v1/docs?coll=eq.'+encodeURIComponent(key.slice(0,p))+'&id=eq.'+encodeURIComponent(key.slice(p+1)),{method:'DELETE'},t);delete SNAP[key]}
  const uk={};(d.users||[]).forEach(u=>{const key='u|'+u.id,s=ser({uid:u.uid,name:u.name,role:u.role,on:u.on,pid:u.pid||''});uk[key]=1;if(SNAP[key]!==s){SNAP[key]=s;uk[key]=u}});
  for(const key in uk)if(uk[key]!==1)await rest('/rest/v1/profiles?on_conflict=user_id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({user_id:uk[key].id,uid:uk[key].uid,name:uk[key].name,role:uk[key].role,pid:uk[key].pid||null,active:!!uk[key].on})},t);
@@ -467,8 +473,13 @@ async load(){const t=tk(),rows=[];for(let o=0;;o+=1000){const r=await rest('/res
  if(!had.home)delete d.home;
  d.log.sort((a,b)=>b.t-a.t);const pr=await rest('/rest/v1/profiles?select=*',{},t);d.users=pr.map(p=>({id:p.user_id,uid:p.uid,name:p.name,role:p.role,pid:p.pid||'',on:p.active}));
  if(!d.roles.length)d.roles=DR();
- SNAP={};ARR.forEach(k=>d[k].forEach(x=>{SNAP[k+'|'+x.id]=ser(x)}));ONE.forEach(k=>{if(had[k])SNAP[k+'|main']=ser(d[k])});if(had.sch)SNAP['sch|main']='{}';d.users.forEach(u=>{SNAP['u|'+u.id]=ser({uid:u.uid,name:u.name,role:u.role,on:u.on,pid:u.pid||''})});
- migrate(d);delete d._mig;return d},
+ PREV=SNAP;SNAP={};ARR.forEach(k=>d[k].forEach(x=>{SNAP[k+'|'+x.id]=ser(x)}));ONE.forEach(k=>{if(had[k])SNAP[k+'|main']=ser(d[k])});if(had.sch)SNAP['sch|main']='{}';d.users.forEach(u=>{SNAP['u|'+u.id]=ser({uid:u.uid,name:u.name,role:u.role,on:u.on,pid:u.pid||''})});
+ migrate(d);delete d._mig;
+ /* the number counter (seq) is worked out on load; the server numbers applications itself, so it is not a change to save */
+ d.ed.forEach(e=>{const k='ed|'+e.id;if(SNAP[k]&&ser({...JSON.parse(SNAP[k]),seq:0})===ser({...e,seq:0}))SNAP[k]=ser(e)});
+ return d},
+/* the loaded data was not used (something was edited meanwhile): go back to the previous snapshot */
+keep(){if(PREV){SNAP=PREV;PREV=null}},
 save(d){const p=Q.catch(()=>{}).then(()=>push(d));Q=p;return p},
 async getBc(x){const r=await rest('/rest/v1/docs?coll=eq.bc&id=eq.'+encodeURIComponent(x.id)+'&select=data',{},tk());return r&&r[0]?r[0].data.img:''},
 async createUser(email,pw,name,role,pid){const r=await rest('/auth/v1/signup',{method:'POST',body:JSON.stringify({email,password:pw})});const id=r.id||(r.user&&r.user.id);if(!id)throw new Error('Signup failed - check Supabase Auth settings');await rest('/rest/v1/profiles',{method:'POST',headers:{Prefer:'return=minimal'},body:JSON.stringify({user_id:id,uid:email,name,role,pid:pid||null,active:true})},tk());SNAP['u|'+id]=ser({uid:email,name,role,on:true,pid:pid||''});return id}};
