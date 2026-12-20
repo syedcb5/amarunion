@@ -203,7 +203,7 @@ const byOrd=(a,b)=>(+a.order||0)-(+b.order||0);
 const edOf=(d,id)=>(d.ed||[]).find(e=>e.id==id);
 const progOf=(d,id)=>(d.prog||[]).find(p=>p.id==id);
 const gradeOf=(e,r)=>{let c=0;for(const k of['gold','g1','g2','g3']){c+=+((e.ct||{})[k]||0);if(r<=c)return k}return null};
-function ranking(d,edId){const e=edOf(d,edId||'primary-2026')||{};const a=(d.apps||[]).filter(x=>(x.ed||'primary-2026')==e.id&&x.roll&&x.marks!==undefined&&x.marks!==null&&x.marks!=='').sort((p,q)=>q.marks-p.marks);let r=0,pv=null;a.forEach((x,i)=>{if(x.marks!==pv){r=i+1;pv=x.marks}x._r=r;x._g=gradeOf(e,r)});return a}
+function ranking(d,edId){const e=edOf(d,edId||'primary-2026')||{};const a=(d.apps||[]).filter(x=>(x.ed||'primary-2026')==e.id&&x.st=='approved'&&x.roll&&x.marks!==undefined&&x.marks!==null&&x.marks!=='').sort((p,q)=>q.marks-p.marks);let r=0,pv=null;a.forEach((x,i)=>{if(x.marks!==pv){r=i+1;pv=x.marks}x._r=r;x._g=gradeOf(e,r)});return a}
 const siteUrl=()=>C.siteUrl||(location.origin+location.pathname.replace(/admin\/(index\.html)?$/,'').replace(/index\.html$/,''));
 const norm=s=>String(s==null?'':s).trim();
 const closedEd=e=>!e||!e.open||(e.end&&Date.now()>new Date(e.end+'T23:59:59').getTime())||(e.start&&Date.now()<new Date(e.start+'T00:00:00').getTime());
@@ -221,7 +221,7 @@ const winState=p=>{if(!p||!p.appStart)return '';const n=Date.now();if(n<new Date
 const qNo=n=>'QH'+String(new Date().getFullYear()).slice(2)+'-'+String(n).padStart(4,'0');
 const QF=['name','father','dob','idtype','nid','mobile','village','job','income','members','occ','amount','purpose','gid','photo'];
 const qPub=(d,x)=>({no:x.no,name:x.name,at:x.at,occ:x.occ,amount:x.amount,st:x.st,gname:x.gname,pnote:x.pnote||'',ask:x.ask||null,loan:['approved','disb','closed'].includes(x.st)?x.loan||null:null,sched:x.st=='disb'||x.st=='closed'?qSched(x):null});
-const resOf=(d,e,r)=>({photo:(r.pubr||(r.pubok&&r._g))?(r.photo||''):'',name:r.name,roll:r.roll,school:r.school,cls:r.cls,marks:r.marks,rank:r._r,grade:r._g,total:e.total||100,ed:e.id,year:e.year,prog:e.prog});
+const resOf=(d,e,r)=>({photo:r.pubok&&(r.pubr||r._g)?(r.photo||''):'',name:r.name,roll:r.roll,school:r.school,cls:r.cls,marks:r.marks,rank:r._r,grade:r._g,total:e.total||100,ed:e.id,year:e.year,prog:e.prog});
 /* ===================== v6: site icons (inline SVG line icons, no emoji anywhere) =====================
    Data stores an icon NAME (e.g. 'cap'); API.svg(name) returns the <svg>. Old emoji values are mapped by EMO. */
 const SIC={
@@ -426,7 +426,7 @@ async function rest(path,o,t){o=o||{};
  try{return await go(t)}catch(e){if(t&&(e.status==401||/JWT/i.test(e.message))&&await refresh())return go(tk());throw e}}
 async function refresh(){const rt=sessionStorage.getItem('au_rt');if(!rt)return false;try{const r=await rest('/auth/v1/token?grant_type=refresh_token',{method:'POST',body:JSON.stringify({refresh_token:rt})});sessionStorage.setItem('au_tok',r.access_token);sessionStorage.setItem('au_rt',r.refresh_token);return true}catch(e){return false}}
 const rpc=(fn,a)=>rest('/rest/v1/rpc/'+fn,{method:'POST',body:JSON.stringify(a||{})},tk());
-const ARR=['apps','vol','edu','qh','acct','tx','bill','pledge','proj','ppl','cm','news','spn','alok','roles','log','prog','ed'],ONE=['set','home'],ser=x=>JSON.stringify(x,(k,v)=>k[0]=='_'?undefined:v);
+const ARR=['apps','vol','edu','qh','acct','tx','bill','pledge','proj','ppl','cm','news','spn','alok','roles','log','prog','ed'],ONE=['set','home'],ser=x=>JSON.stringify(x,(k,v)=>k[0]=='_'&&k!='_v7'?undefined:v);
 async function push(d){const t=tk(),up=[],del=[],seen={};
  const add=(coll,id,obj)=>{const key=coll+'|'+id,s=ser(obj);seen[key]=1;if(SNAP[key]!==s)up.push({coll,id,s,key})};
  ARR.forEach(k=>(d[k]||[]).forEach(x=>{if(!x.id)x.id=IDS();add(k,x.id,x)}));ONE.forEach(k=>add(k,'main',d[k]));
@@ -442,6 +442,8 @@ async function push(d){const t=tk(),up=[],del=[],seen={};
  const uk={};(d.users||[]).forEach(u=>{const key='u|'+u.id,s=ser({uid:u.uid,name:u.name,role:u.role,on:u.on,pid:u.pid||''});uk[key]=1;if(SNAP[key]!==s){SNAP[key]=s;uk[key]=u}});
  for(const key in uk)if(uk[key]!==1)await rest('/rest/v1/profiles?on_conflict=user_id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({user_id:uk[key].id,uid:uk[key].uid,name:uk[key].name,role:uk[key].role,pid:uk[key].pid||null,active:!!uk[key].on})},t);
  for(const key in SNAP)if(key.startsWith('u|')&&!uk[key]){const id=key.slice(2);await rest('/rest/v1/profiles?user_id=eq.'+encodeURIComponent(id),{method:'DELETE'},t);delete SNAP[key]}}
+/* modules whose 'edit' right allows writing a collection, where the names differ (can_edit in schema.sql) */
+const CAN_W={apps:['apps','res'],ed:['sch','res'],qh:['qard'],acct:['acc'],tx:['acc'],bill:['acc'],pledge:['acc','donor'],roles:[],log:[]};
 const K={mode:'cloud',
 content:()=>rpc('public_content'),
 apply:(kind,p)=>rpc('submit_application',{kind,payload:p}),
@@ -474,14 +476,19 @@ async load(){const t=tk(),rows=[];for(let o=0;;o+=1000){const r=await rest('/res
  d.log.sort((a,b)=>b.t-a.t);const pr=await rest('/rest/v1/profiles?select=*',{},t);d.users=pr.map(p=>({id:p.user_id,uid:p.uid,name:p.name,role:p.role,pid:p.pid||'',on:p.active}));
  if(!d.roles.length)d.roles=DR();
  PREV=SNAP;SNAP={};ARR.forEach(k=>d[k].forEach(x=>{SNAP[k+'|'+x.id]=ser(x)}));ONE.forEach(k=>{if(had[k])SNAP[k+'|main']=ser(d[k])});if(had.sch)SNAP['sch|main']='{}';d.users.forEach(u=>{SNAP['u|'+u.id]=ser({uid:u.uid,name:u.name,role:u.role,on:u.on,pid:u.pid||''})});
+ const my=(d.users.find(u=>u.id==sessionStorage.getItem('au_uid'))||{}).role,pm=my=='super'?null:JSON.parse(JSON.stringify((d.roles.find(r=>r.id==my)||{}).perm||{}));
  migrate(d);delete d._mig;
  /* the number counter (seq) is worked out on load; the server numbers applications itself, so it is not a change to save */
  d.ed.forEach(e=>{const k='ed|'+e.id;if(SNAP[k]&&ser({...JSON.parse(SNAP[k]),seq:0})===ser({...e,seq:0}))SNAP[k]=ser(e)});
+ /* what migrate() filled in is saved by a user who may write that collection (same rules as can_edit in schema.sql). For anyone else it is not
+    a change: the database would refuse their whole save because of, for example, a project they may only view. */
+ if(pm)ARR.concat(ONE).forEach(k=>{if((CAN_W[k]||[k]).some(m=>pm[m]=='edit'))return;(ONE.includes(k)?[['main',d[k]]]:d[k].map(x=>[x.id,x])).forEach(([id,x])=>{if(SNAP[k+'|'+id])SNAP[k+'|'+id]=ser(x)})});
  return d},
 /* the loaded data was not used (something was edited meanwhile): go back to the previous snapshot */
 keep(){if(PREV){SNAP=PREV;PREV=null}},
 save(d){const p=Q.catch(()=>{}).then(()=>push(d));Q=p;return p},
 async getBc(x){const r=await rest('/rest/v1/docs?coll=eq.bc&id=eq.'+encodeURIComponent(x.id)+'&select=data',{},tk());return r&&r[0]?r[0].data.img:''},
+async setPassword(id,pw){await rpc('set_user_password',{p_user:id,p_pass:pw})},
 async createUser(email,pw,name,role,pid){const r=await rest('/auth/v1/signup',{method:'POST',body:JSON.stringify({email,password:pw})});const id=r.id||(r.user&&r.user.id);if(!id)throw new Error('Signup failed - check Supabase Auth settings');await rest('/rest/v1/profiles',{method:'POST',headers:{Prefer:'return=minimal'},body:JSON.stringify({user_id:id,uid:email,name,role,pid:pid||null,active:true})},tk());SNAP['u|'+id]=ser({uid:email,name,role,on:true,pid:pid||''});return id}};
 const API=CLOUD?K:L;Object.assign(API,{ANIMS,PAGES,pageHero,BNF_F,PHERO,AWARDS,AW_CAT,UNIONS,awName,ALOK,ALOKP,byOrd,QNMAX,QDEF,PCARD,PROF_F,QMAXD,QPLAN,qPlan,addDays,PSTAT,isDone,receivers,isRcv,isCashDon,svg,iconName,SIC_LIST,MEMBER_T,ledger,projFin,qardFin,pledgeDue,periods,ACCSET,METHODS,CTYPES,VOL_ST,canVol,txNo,portalOf,today,pubProj,qSched,canSet,winState,PTYPES,QARD,SBS_ST,QH_ST,SEED:seed,DR,siteUrl,IDS,PX,ranking,migrate,closedEd,noPrefix,certNo,exEd,HOME,PROG,MODS});window.API=API;
 })();

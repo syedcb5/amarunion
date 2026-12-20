@@ -169,13 +169,13 @@ create or replace function public.ed_closed(e jsonb) returns boolean language sq
     or (nullif(e->>'end','')   is not null and now() > ((e->>'end')||'T23:59:59+06')::timestamptz)
     or (nullif(e->>'start','') is not null and now() < ((e->>'start')||'T00:00:00+06')::timestamptz) $$;
 
--- ranking of one edition: rank by marks (ties share a rank) and grade from ed.ct counts
+-- ranking of one edition (approved applications only): rank by marks (ties share a rank) and grade from ed.ct counts
 create or replace function public.ed_rank(p_ed text) returns table(d jsonb, m numeric, rk bigint, g text) language sql stable security definer set search_path=public as $$
   with c as (select coalesce((data#>>'{ct,gold}')::int,0) ga, coalesce((data#>>'{ct,g1}')::int,0) gb,
                     coalesce((data#>>'{ct,g2}')::int,0) gc, coalesce((data#>>'{ct,g3}')::int,0) gd from docs where coll='ed' and id=p_ed),
        r as (select x.data d, (x.data->>'marks')::numeric m, rank() over(order by (x.data->>'marks')::numeric desc) rk
              from docs x where x.coll='apps' and coalesce(x.data->>'ed','primary-2026')=p_ed
-               and coalesce(x.data->>'roll','')<>'' and coalesce(x.data->>'marks','')<>'')
+               and x.data->>'st'='approved' and coalesce(x.data->>'roll','')<>'' and coalesce(x.data->>'marks','')<>'')
   select r.d, r.m, r.rk, case when r.rk<=c.ga then 'gold' when r.rk<=c.ga+c.gb then 'g1'
          when r.rk<=c.ga+c.gb+c.gc then 'g2' when r.rk<=c.ga+c.gb+c.gc+c.gd then 'g3' end
   from r cross join c $$;
@@ -189,18 +189,18 @@ create or replace function public.public_content() returns jsonb language sql st
   select jsonb_build_object(
     'set',  coalesce((select data - 'acc' from docs where coll='set'  and id='main'),'{}'::jsonb),
     'home', coalesce((select data from docs where coll='home' and id='main'),'{}'::jsonb),
-    'prog', coalesce((select jsonb_agg(data order by coalesce((data->>'order')::numeric,0)) from docs where coll='prog' and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
+    'prog', coalesce((select jsonb_agg(data order by coalesce(nullif(data->>'order','')::numeric,0)) from docs where coll='prog' and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
     'ed',   coalesce((select jsonb_agg(e.data - 'seq' order by e.id) from docs e join docs p on p.coll='prog' and p.id=e.data->>'prog'
                       where e.coll='ed' and coalesce((e.data->>'show')::boolean,true) and coalesce((p.data->>'show')::boolean,true)),'[]'::jsonb),
     -- projects without budgets and without donor-only updates
     'proj', coalesce((select jsonb_agg((data - 'budget' - 'seq' - 'benef') || jsonb_build_object('updates',coalesce((select jsonb_agg(u) from jsonb_array_elements(coalesce(data->'updates','[]'::jsonb)) u where coalesce(u->>'aud','public')<>'donor'),'[]'::jsonb))
-              order by coalesce((data->>'order')::numeric,0), id) from docs where coll='proj' and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
-    'ppl',  coalesce((select jsonb_agg(data - 'msince' order by coalesce((data->>'order')::numeric,0), id) from docs where coll='ppl'  and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
+              order by coalesce(nullif(data->>'order','')::numeric,0), id) from docs where coll='proj' and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
+    'ppl',  coalesce((select jsonb_agg(data - 'msince' order by coalesce(nullif(data->>'order','')::numeric,0), id) from docs where coll='ppl'  and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
     'cm',   coalesce((select jsonb_agg(data order by id) from docs where coll='cm'   and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
     'news', coalesce((select jsonb_agg(data order by id) from docs where coll='news' and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
     'spn',  coalesce((select jsonb_agg(data order by id) from docs where coll='spn'  and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
     -- v10 আলোকবর্তিকা: stories and award winners (public)
-    'alok', coalesce((select jsonb_agg(data order by coalesce((data->>'order')::numeric,0), id) from docs where coll='alok' and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
+    'alok', coalesce((select jsonb_agg(data order by coalesce(nullif(data->>'order','')::numeric,0), id) from docs where coll='alok' and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
     'sbs',  coalesce((select jsonb_agg(jsonb_build_object('year',y,'n',n,'amt',amt) order by y desc) from (
                select d.data->>'year' y, count(*) n, sum(x.paid) amt
                from docs d cross join lateral (select coalesce(sum(coalesce((p->>'a')::numeric,0)),0) paid from jsonb_array_elements(coalesce(d.data->'pays','[]'::jsonb)) p) x
@@ -304,8 +304,8 @@ begin
   select data into e from docs where coll='ed' and id=p_ed;
   if e is null then return null; end if;
   if not coalesce((e->>'pub')::boolean,false) then return jsonb_build_object('hidden',true); end if;
-  -- v11: the student's photo only with consent (pubr: consent covering the result page; older pubok: success list, i.e. winners only)
-  select jsonb_build_object('photo',case when (coalesce((d->>'pubr')::boolean,false) or (coalesce((d->>'pubok')::boolean,false) and g is not null)) and length(coalesce(d->>'photo',''))>200 then d->>'photo' else '' end,
+  -- v11: the student's photo only with consent (pubok: the consent tick, staff can withdraw it; pubr: the consent also covers the result page, without it only winners)
+  select jsonb_build_object('photo',case when coalesce((d->>'pubok')::boolean,false) and (coalesce((d->>'pubr')::boolean,false) or g is not null) and length(coalesce(d->>'photo',''))>200 then d->>'photo' else '' end,
          'name',d->>'name','roll',d->>'roll','school',d->>'school','cls',d->>'cls','marks',m,'rank',rk,'grade',g,
          'total',coalesce(e->'total','100'::jsonb),'ed',p_ed,'year',e->'year','prog',e->>'prog')
     into res from public.ed_rank(p_ed) where d->>'roll'=trim(p_roll) limit 1;
@@ -393,11 +393,11 @@ begin
           'exp',(select coalesce(sum((t.data->>'amount')::numeric),0) from docs t where t.coll='tx' and t.data->>'st'='ok' and t.data->>'kind'='out' and t.data->>'proj'=p.id),
           'heads',(select coalesce(jsonb_object_agg(h,s),'{}'::jsonb) from (select coalesce(nullif(t.data->>'head',''),'অন্যান্য') h, sum((t.data->>'amount')::numeric) s from docs t
                    where t.coll='tx' and t.data->>'st'='ok' and t.data->>'kind'='out' and t.data->>'proj'=p.id group by 1) x))
-          order by coalesce((p.data->>'order')::numeric,0))
+          order by coalesce(nullif(p.data->>'order','')::numeric,0))
           from docs p where p.coll='proj' and coalesce((p.data->>'show')::boolean,true)
            and (me is null or me->>'type'<>'donor' or coalesce(me->>'scope','all')<>'list' or coalesce(me->'projs','[]'::jsonb) ? p.id)),'[]'::jsonb),
     'acc', jsonb_build_object('payinfo',acc->'payinfo'),
-    'receivers', coalesce((select jsonb_agg(jsonb_build_object('id',r.id,'name',r.data->>'name','role',coalesce(r.data->>'role',''),'type',r.data->>'type') order by coalesce((r.data->>'order')::numeric,0))
+    'receivers', coalesce((select jsonb_agg(jsonb_build_object('id',r.id,'name',r.data->>'name','role',coalesce(r.data->>'role',''),'type',r.data->>'type') order by coalesce(nullif(r.data->>'order','')::numeric,0))
           from docs r where r.coll='ppl' and (r.data->>'type'='trustee' or (r.data->>'type'='vol' and coalesce((r.data->>'core')::boolean,false)))),'[]'::jsonb),
     -- cash this user received (as a trustee / core volunteer) and still has to deposit, and the bank accounts to deposit into
     'held', case when mypid is not null and public.is_receiver(mypid) then coalesce((select jsonb_agg(jsonb_build_object('id',t.data->>'id','no',t.data->>'no','d',t.data->>'d','kind','in','ctype',t.data->>'ctype',
@@ -476,7 +476,7 @@ begin
   v:=jsonb_set(v,'{st}',to_jsonb(p_st));
   v:=jsonb_set(v,'{hist}',coalesce(v->'hist','[]'::jsonb)||jsonb_build_array(jsonb_build_object('t',(extract(epoch from now())*1000)::bigint,'by',public.my_uid(),'st',p_st,'n',left(trim(p_note),1000))));
   if p_st='approved' and coalesce(v->>'pid','')='' then
-    select coalesce(max((data->>'order')::numeric),0)+1 into ord from docs where coll='ppl' and data->>'type'='vol';
+    select coalesce(max(nullif(data->>'order','')::numeric),0)+1 into ord from docs where coll='ppl' and data->>'type'='vol';
     nid:='p'||replace(gen_random_uuid()::text,'-','');
     np:=jsonb_build_object('id',nid,'name',v->>'name','type','vol','role',case when coalesce(v->>'skill','')<>'' then 'স্বেচ্ছাসেবক · '||(v->>'skill') else 'স্বেচ্ছাসেবক' end,
       'bio',coalesce(v->>'note',''),'phone',coalesce(v->>'mobile',''),'email','','village',coalesce(v->>'addr',''),'img',coalesce(v->>'photo',''),'core',false,'order',ord,'show',true,'from',p_id);
@@ -503,14 +503,14 @@ begin
     if p ? k then o:=o||jsonb_build_object(k,left(trim(coalesce(p->>k,'')),case when k='bio' then 2000 else 200 end)); end if;
   end loop;
   if p ? 'img' then
-    if coalesce(p->>'img','')<>'' and (p->>'img' !~ '^(data:image/|https?://|img/)' or length(p->>'img')>600000) then raise exception 'invalid'; end if;
+    if coalesce(p->>'img','')<>'' and (p->>'img' !~ '^(data:image/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+|https?://[^[:space:]"''<>]+|img/[^[:space:]"''<>]+)$' or length(p->>'img')>600000) then raise exception 'invalid'; end if;
     o:=o||jsonb_build_object('img',coalesce(p->>'img',''));
   end if;
   if o ? 'name' and o->>'name'='' then raise exception 'invalid'; end if;
   if mypid is not null then select data into me from docs where coll='ppl' and id=mypid; end if;
   if me is null then
     if coalesce(o->>'name','')='' then raise exception 'invalid'; end if;
-    select coalesce(max((data->>'order')::numeric),0)+1 into ord from docs where coll='ppl';
+    select coalesce(max(nullif(data->>'order','')::numeric),0)+1 into ord from docs where coll='ppl';
     nid:='p'||replace(gen_random_uuid()::text,'-','');
     me:=jsonb_build_object('id',nid,'name',o->>'name','type',case l when 'trustee' then 'trustee' when 'donor' then 'donor' else 'vol' end,'role','','core',l='core',
       'order',ord,'bio','','phone','','email','','village','','img','','show',false,'self',true);
@@ -525,6 +525,19 @@ begin
   insert into docs(coll,id,data) values('log',nid,jsonb_build_object('id',nid,'t',(extract(epoch from now())*1000)::bigint,'u',u,'a','নিজের প্রোফাইল হালনাগাদ: '||coalesce(me->>'name','')));
   return me;
 end $$;
+-- the System Admin sets a new password for a panel or portal user; that user's open logins cannot be renewed (an open page can
+-- still work for up to an hour: switch the account off to stop it at once); one's own login stays open
+create or replace function public.set_user_password(p_user uuid, p_pass text) returns void language plpgsql security definer set search_path=public,extensions as $$
+begin
+  if coalesce(public.my_role(),'')<>'super' then raise exception 'not allowed'; end if;
+  if length(coalesce(p_pass,''))<8 or octet_length(p_pass)>72 then raise exception 'invalid: password length'; end if;
+  update auth.users set encrypted_password=crypt(p_pass,gen_salt('bf',10)), updated_at=now() where id=p_user and exists(select 1 from public.profiles where user_id=p_user);
+  if not found then raise exception 'invalid: unknown user'; end if;
+  if p_user<>auth.uid() then delete from auth.sessions where user_id=p_user; end if;
+end $$;
+revoke execute on function public.set_user_password(uuid,text) from public, anon;
+grant execute on function public.set_user_password(uuid,text) to authenticated;
+
 revoke execute on function public.get_my_profile(), public.save_my_profile(jsonb) from public, anon;
 grant execute on function public.get_my_profile(), public.save_my_profile(jsonb) to authenticated;
 
@@ -620,7 +633,7 @@ update public.docs d set data=d.data||jsonb_build_object('ed',sbe.id,'prog','shi
 
 -- projects: order/img fields, old education-support link, আলোকবর্তিকা and খেলাধুলা (coming soon);
 -- built-in projects are only added to data older than v10 (set.mv < 10), so a project the System Admin deleted does not come back
-update public.docs set data=data||jsonb_build_object('order',coalesce((data->>'order')::numeric,0),'img',coalesce(data->>'img',''))
+update public.docs set data=data||jsonb_build_object('order',coalesce(nullif(data->>'order','')::numeric,0),'img',coalesce(data->>'img',''))
   where coll='proj' and (not (data ? 'order') or not (data ? 'img'));
 update public.docs set data=jsonb_set(data,'{link}','"#/scholarship/shikkhabondhu"') where coll='proj' and data->>'link'='#/apply/edu';
 insert into public.docs(coll,id,data) select 'proj','alok','{"id":"alok","cat":"শিক্ষা ও সংস্কৃতি","title":"আলোকবর্তিকা","desc":"আলোকবর্তিকা প্রকল্পের বিস্তারিত তথ্য শীঘ্রই যোগ করা হবে।","status":"চলমান","area":"দরগাপাশা ইউনিয়ন","goals":"প্রকল্পের লক্ষ্য ও কার্যক্রম অ্যাডমিন প্যানেল থেকে যোগ করুন","link":"","period":"","img":"","order":90,"show":true}'::jsonb
@@ -734,7 +747,7 @@ update public.docs set data=data||jsonb_build_object('unions','["দরগাপ
 update public.docs set data=data||'{"pplOpen":false}'::jsonb where coll='home' and id='main' and not (data ? 'pplOpen');
 -- once: ইউনিয়ন স্কলারশিপ first, কর্জে হাসানা second, the rest keep their order (change it later by dragging in the admin)
 update public.docs d set data=d.data||jsonb_build_object('order',o.n) from (
-  select id, row_number() over (order by case id when 'scholar' then 0 when 'qard' then 1 else 2 end, coalesce((data->>'order')::numeric,0), id) n
+  select id, row_number() over (order by case id when 'scholar' then 0 when 'qard' then 1 else 2 end, coalesce(nullif(data->>'order','')::numeric,0), id) n
   from public.docs where coll='proj') o
   where d.coll='proj' and d.id=o.id and exists (select 1 from public.docs where coll='set' and id='main' and coalesce((data->>'mv')::int,0)<10);
 update public.docs set data=data||'{"mv":10}'::jsonb where coll='set' and id='main' and coalesce((data->>'mv')::int,0)<10;
