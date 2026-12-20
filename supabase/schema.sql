@@ -152,6 +152,13 @@ grant execute on function public.is_receiver(text) to authenticated;
 drop trigger if exists docs_guard_approval on public.docs;
 create trigger docs_guard_approval before insert or update on public.docs for each row execute function public.guard_approval();
 
+-- deleting an application also deletes its birth certificate / ID picture (coll 'bc', same id), which nobody can delete by hand
+create or replace function public.drop_certificate() returns trigger language plpgsql security definer set search_path=public as $$
+begin delete from public.docs where coll='bc' and id=old.id; return null; end $$;
+revoke execute on function public.drop_certificate() from public, anon, authenticated;
+drop trigger if exists docs_drop_certificate on public.docs;
+create trigger docs_drop_certificate after delete on public.docs for each row when (old.coll in ('apps','edu','qh')) execute function public.drop_certificate();
+
 -- ---------- internal helpers (NOT callable by the public) ----------
 create or replace function public.ed_prefix(p_ed text) returns text language sql stable security definer set search_path=public as $$
   select coalesce(nullif(e.data->>'nop',''), coalesce(p.data->>'prefix','AU')||right(e.data->>'year',2))
