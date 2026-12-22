@@ -1,12 +1,13 @@
 -- =====================================================================
--- Amar Union - Supabase schema v11 (run in Supabase > SQL Editor)
+-- Amar Union - Supabase schema v12 (run in Supabase > SQL Editor)
 -- Safe to run on a NEW project and to re-run on an EXISTING v1 to v10 project:
 -- v1 -> v2 upgrades the old single-exam data (coll 'sch') to programmes x years;
 -- v2 -> v3 adds trustee / core-volunteer approval, কর্জে হাসানা (coll 'qh'), people types, hero background, project sponsors/videos;
 -- v3 -> v4 adds accounts (acct, tx, bill, pledge), donor portal, volunteer approval with photo;
--- v4 -> v5 removes the fixed member fee and the member portal ('সদস্য অনুদান' = voluntary member donation).
+-- v4 -> v5 removes the fixed member fee and the member portal ('সদস্য অনুদান' = voluntary member donation);
+-- v11 -> v12 adds project expenses submitted by project leaders (pexp, vch) and lets the accountant delete transactions.
 -- Generic document store + row level security + public RPC functions.
--- Collections (docs.coll): set, home, prog, ed, proj, ppl, cm, news, spn, alok, apps, bc, vol, edu, qh, acct, tx, bill, pledge, roles, log
+-- Collections (docs.coll): set, home, prog, ed, proj, ppl, cm, news, spn, alok, apps, bc, vol, edu, qh, acct, tx, bill, pledge, pexp, vch, roles, log
 -- Data model: docs/DATA-MODEL.md
 -- =====================================================================
 create extension if not exists pgcrypto;
@@ -20,7 +21,9 @@ create index if not exists docs_ed       on public.docs((data->>'ed'))   where c
 create index if not exists docs_tx_pid   on public.docs((data->>'pid'))  where coll in ('tx','pledge');
 create index if not exists docs_tx_proj  on public.docs((data->>'proj')) where coll='tx';
 drop index if exists public.docs_no_unique;
-create unique index docs_no_unique on public.docs(coll,(data->>'no')) where coll in ('apps','edu','qh','tx') and data ? 'no';
+create unique index docs_no_unique on public.docs(coll,(data->>'no')) where coll in ('apps','edu','qh','tx','pexp') and data ? 'no';
+create index if not exists docs_tx_rep   on public.docs((data->>'rep')) where coll='tx' and data ? 'rep';
+create index if not exists docs_vch_x    on public.docs((data->>'x')) where coll='vch';
 
 create table if not exists public.profiles(
   user_id uuid primary key references auth.users(id) on delete cascade,
@@ -55,6 +58,8 @@ create or replace function public.can_view(c text) returns boolean language sql 
     when 'acct'  then public.perm('acc')<>'none'
     when 'tx'    then public.perm('acc')<>'none' or public.perm('donor')<>'none'
     when 'bill'  then public.perm('acc')<>'none'
+    when 'pexp'  then public.perm('acc')<>'none'
+    when 'vch'   then false
     when 'pledge' then public.perm('acc')<>'none' or public.perm('donor')<>'none'
     when 'roles' then public.my_role() is not null
     when 'log'   then public.my_role()='super'
@@ -75,6 +80,8 @@ create or replace function public.can_edit(c text) returns boolean language sql 
     when 'acct'  then public.perm('acc')='edit'
     when 'tx'    then public.perm('acc')='edit'
     when 'bill'  then public.perm('acc')='edit'
+    when 'pexp'  then false
+    when 'vch'   then false
     when 'pledge' then public.perm('acc')='edit' or public.perm('donor')='edit'
     when 'roles' then public.my_role()='super'
     when 'log'   then public.my_role() is not null
@@ -89,8 +96,9 @@ drop policy if exists docs_update on public.docs;
 create policy docs_update on public.docs for update to authenticated using (public.can_edit(coll) or (coll='ppl' and data->>'type'='donor' and public.perm('donor')='edit'))
   with check (public.can_edit(coll) or (coll='ppl' and data->>'type'='donor' and public.perm('donor')='edit'));
 drop policy if exists docs_delete on public.docs;
--- শিক্ষাবন্ধু and কর্জে হাসানা records (approvals, money), projects, programmes and programme years can only be deleted by the System Admin
-create policy docs_delete on public.docs for delete to authenticated using (public.can_edit(coll) and coll<>'log' and (coll not in ('edu','qh','tx','proj','prog','ed') or public.my_role()='super'));
+-- শিক্ষাবন্ধু and কর্জে হাসানা records (approvals, money), projects, programmes and programme years can only be deleted by the System Admin;
+-- v12: transactions also by the accountant (module 'acc' = edit)
+create policy docs_delete on public.docs for delete to authenticated using (public.can_edit(coll) and coll<>'log' and (coll not in ('edu','qh','proj','prog','ed') or public.my_role()='super'));
 
 drop policy if exists prof_select on public.profiles;
 create policy prof_select on public.profiles for select to authenticated using (user_id=auth.uid() or public.my_role()='super');
@@ -192,8 +200,8 @@ create or replace function public.public_content() returns jsonb language sql st
     'prog', coalesce((select jsonb_agg(data order by coalesce(nullif(data->>'order','')::numeric,0)) from docs where coll='prog' and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
     'ed',   coalesce((select jsonb_agg(e.data - 'seq' order by e.id) from docs e join docs p on p.coll='prog' and p.id=e.data->>'prog'
                       where e.coll='ed' and coalesce((e.data->>'show')::boolean,true) and coalesce((p.data->>'show')::boolean,true)),'[]'::jsonb),
-    -- projects without budgets and without donor-only updates
-    'proj', coalesce((select jsonb_agg((data - 'budget' - 'seq' - 'benef') || jsonb_build_object('updates',coalesce((select jsonb_agg(u) from jsonb_array_elements(coalesce(data->'updates','[]'::jsonb)) u where coalesce(u->>'aud','public')<>'donor'),'[]'::jsonb))
+    -- projects without budgets, leader and donor-only updates
+    'proj', coalesce((select jsonb_agg((data - 'budget' - 'seq' - 'benef' - 'leader') || jsonb_build_object('updates',coalesce((select jsonb_agg(u) from jsonb_array_elements(coalesce(data->'updates','[]'::jsonb)) u where coalesce(u->>'aud','public')<>'donor'),'[]'::jsonb))
               order by coalesce(nullif(data->>'order','')::numeric,0), id) from docs where coll='proj' and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
     'ppl',  coalesce((select jsonb_agg(data - 'msince' order by coalesce(nullif(data->>'order','')::numeric,0), id) from docs where coll='ppl'  and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
     'cm',   coalesce((select jsonb_agg(data order by id) from docs where coll='cm'   and coalesce((data->>'show')::boolean,true)),'[]'::jsonb),
@@ -565,6 +573,179 @@ grant execute on function public.confirm_cash_deposit(text[],text,text,text) to 
 
 revoke execute on function public.my_portal(), public.submit_contribution(jsonb), public.save_pledge(jsonb), public.decide_volunteer(text,text,text) from public, anon;
 grant execute on function public.my_portal(), public.submit_contribution(jsonb), public.save_pledge(jsonb), public.decide_volunteer(text,text,text) to authenticated;
+
+-- =====================================================================
+-- v12: project expenses. A project's leader (proj.leader = a core volunteer in People) submits one expense or a full in/out report (coll 'pexp');
+-- a trustee, the accountant or the System Admin approves it, and only then its rows become ledger transactions (tx.rep = the submission's id).
+-- Leaders have no access to the accounts: they work only through my_expenses / submit_expense / get_voucher.
+-- Voucher pictures are separate rows (coll 'vch', data {id, x: submission id, img}) so the panel does not load them with every refresh.
+-- =====================================================================
+create or replace function public.can_approve_exp() returns boolean language sql stable security definer set search_path=public as $$
+  select coalesce(public.my_lvl() in ('super','trustee'),false) or public.perm('acc')='edit' $$;
+create or replace function public.exp_log(p_text text) returns void language plpgsql security definer set search_path=public as $$
+declare i text:=gen_random_uuid()::text;
+begin
+  insert into docs(coll,id,data) values('log',i,jsonb_build_object('id',i,'t',(extract(epoch from clock_timestamp())*1000)::bigint,'u',public.my_uid(),'a',p_text));
+end $$;
+
+-- what a project leader sees: only the projects they lead (budget, approved spending, waiting amount) and the submissions of those projects
+create or replace function public.my_expenses() returns jsonb language plpgsql stable security definer set search_path=public as $$
+declare mypid text:=public.my_pid();
+begin
+  if public.my_uid() is null then raise exception 'login'; end if;
+  if mypid is null then return jsonb_build_object('me',null,'projects','[]'::jsonb,'list','[]'::jsonb); end if;
+  return jsonb_build_object('me',mypid,
+    'projects', coalesce((select jsonb_agg(jsonb_build_object('id',p.id,'title',p.data->>'title','status',coalesce(p.data->>'status',''),'budget',coalesce(p.data->'budget','[]'::jsonb),
+          'exp',(select coalesce(sum((t.data->>'amount')::numeric),0) from docs t where t.coll='tx' and t.data->>'st'='ok' and t.data->>'kind'='out' and t.data->>'proj'=p.id),
+          'heads',(select coalesce(jsonb_object_agg(h,s),'{}'::jsonb) from (select coalesce(nullif(t.data->>'head',''),'অন্যান্য') h, sum((t.data->>'amount')::numeric) s from docs t
+                   where t.coll='tx' and t.data->>'st'='ok' and t.data->>'kind'='out' and t.data->>'proj'=p.id group by 1) x),
+          'pend',(select coalesce(sum((x.data->>'tout')::numeric),0) from docs x where x.coll='pexp' and x.data->>'st'='pending' and x.data->>'proj'=p.id))
+          order by coalesce(nullif(p.data->>'order','')::numeric,0), p.id) from docs p where p.coll='proj' and p.data->>'leader'=mypid),'[]'::jsonb),
+    'list', coalesce((select jsonb_agg((x.data - 'acc' - 'tx') || jsonb_build_object('ptitle',coalesce(p.data->>'title',x.data->>'proj')) order by (x.data->>'at')::numeric desc)
+          from docs x left join docs p on p.coll='proj' and p.id=x.data->>'proj' where x.coll='pexp' and (x.data->>'pid'=mypid or p.data->>'leader'=mypid)),'[]'::jsonb));
+end $$;
+
+-- p = {id (to correct one's own waiting / rejected submission) | nid (a new one: the form's own id), proj, type: 'one'|'rep', d, title, rows: [
+--   {k:'in', src:'prev'|'self'|'don', n, a} | {k:'out', d, n, h (budget head), a, v (voucher already stored) | img (new voucher picture)}]}
+create or replace function public.submit_expense(p jsonb) returns jsonb language plpgsql security definer set search_path=public as $$
+declare u text:=public.my_uid(); mypid text:=public.my_pid(); me jsonb; pr jsonb; o jsonb; x jsonb; r jsonb; rs jsonb:='[]'::jsonb; a numeric; ti numeric:=0; tt numeric:=0; tp text:=coalesce(p->>'type','');
+  did text; vid text; dd text; pre text; seqn int; n text; ms bigint:=(extract(epoch from clock_timestamp())*1000)::bigint; pic int:=0;
+begin
+  if u is null then raise exception 'login'; end if;
+  if mypid is null then raise exception 'not allowed: no linked person'; end if;
+  select data into me from docs where coll='ppl' and id=mypid;
+  select data into pr from docs where coll='proj' and id=coalesce(p->>'proj','');
+  if me is null or pr is null or pr->>'leader' is distinct from mypid then raise exception 'not allowed: only the project leader can submit'; end if;
+  if tp not in ('one','rep') or jsonb_typeof(p->'rows') is distinct from 'array' or jsonb_array_length(p->'rows') not between 2 and 120 or (tp='one' and jsonb_array_length(p->'rows')<>2)
+     or (tp='rep' and coalesce(trim(p->>'title'),'')='') then raise exception 'invalid'; end if;
+  if coalesce(p->>'id','')<>'' then
+    select data into o from docs where coll='pexp' and id=p->>'id' for update;
+    if o is null or o->>'pid' is distinct from mypid or o->>'st' not in ('pending','rejected') then raise exception 'not allowed: already decided'; end if;
+    did:=o->>'id';
+  elsif coalesce(p->>'nid','') ~ '^[A-Za-z0-9_-]{8,60}$' then
+    -- when the answer was lost on a weak connection the same form is sent again: that corrects the stored submission instead of filing a second one
+    did:=p->>'nid'; perform pg_advisory_xact_lock(hashtext('pexp:'||did));
+    select data into o from docs where coll='pexp' and id=did for update;
+    if o is not null and (o->>'pid' is distinct from mypid or o->>'st' not in ('pending','rejected')) then raise exception 'not allowed: already decided'; end if;
+  else did:=gen_random_uuid()::text; end if;
+  dd:=case when coalesce(p->>'d','') ~ '^\d{4}-\d\d-\d\d$' then p->>'d' else to_char(now() at time zone 'Asia/Dhaka','YYYY-MM-DD') end;
+  for r in select value from jsonb_array_elements(p->'rows') loop
+    if coalesce(r->>'a','') !~ '^[0-9]{1,8}(\.[0-9]{1,2})?$' or (r->>'a')::numeric<=0 then raise exception 'invalid: amount'; end if;
+    a:=(r->>'a')::numeric;
+    if r->>'k'='in' and r->>'src' in ('prev','self','don') then
+      if r->>'src'='don' and coalesce(trim(r->>'n'),'')='' then raise exception 'invalid: donor name'; end if;
+      ti:=ti+a; rs:=rs||jsonb_build_array(jsonb_build_object('k','in','src',r->>'src','n',left(trim(coalesce(r->>'n','')),200),'a',a));
+    elsif r->>'k'='out' then
+      if coalesce(trim(r->>'n'),'')='' then raise exception 'invalid: description'; end if;
+      vid:='';
+      if coalesce(r->>'img','')<>'' then
+        if length(r->>'img')>900000 or r->>'img' !~ '^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$' then raise exception 'invalid: picture'; end if;
+        pic:=pic+1; if pic>60 then raise exception 'invalid: too many pictures'; end if;
+        vid:=gen_random_uuid()::text;
+        insert into docs(coll,id,data) values('vch',vid,jsonb_build_object('id',vid,'x',did,'img',r->>'img'));
+      elsif coalesce(r->>'v','')<>'' and exists(select 1 from docs where coll='vch' and id=r->>'v' and data->>'x'=did) then vid:=r->>'v'; end if;
+      tt:=tt+a; rs:=rs||jsonb_build_array(jsonb_build_object('k','out','d',case when coalesce(r->>'d','') ~ '^\d{4}-\d\d-\d\d$' then r->>'d' else dd end,'n',left(trim(r->>'n'),300),
+        'h',case when exists(select 1 from jsonb_array_elements(case when jsonb_typeof(pr->'budget')='array' then pr->'budget' else '[]'::jsonb end) b where b->>'h'=r->>'h') then r->>'h' else '' end,'a',a,'v',vid));
+    else raise exception 'invalid'; end if;
+  end loop;
+  if tt<=0 or ti<tt or (tp='one' and (ti<>tt or exists(select 1 from jsonb_array_elements(rs) z where z->>'src'='don'))) then raise exception 'invalid: money received must cover the spending'; end if;
+  if o is null then
+    perform pg_advisory_xact_lock(hashtext('no:pexp'));
+    pre:='PE'||to_char(now() at time zone 'Asia/Dhaka','YY');
+    select coalesce(max((split_part(data->>'no','-',2))::int),0)+1 into seqn from docs where coll='pexp' and data->>'no' like pre||'-%' and split_part(data->>'no','-',2) ~ '^[0-9]+$';
+    n:=pre||'-'||lpad(seqn::text,4,'0');
+  else n:=o->>'no'; end if;
+  x:=jsonb_build_object('id',did,'no',n,'at',coalesce(o->'at',to_jsonb(ms)),'by',u,'pid',mypid,'pname',me->>'name','proj',p->>'proj','type',tp,'d',dd,'title',left(trim(coalesce(p->>'title','')),200),
+    'rows',rs,'tin',ti,'tout',tt,'st','pending','hist',coalesce(o->'hist','[]'::jsonb)||jsonb_build_array(jsonb_build_object('t',ms,'by',u,'st','pending','n',case when o is null then 'জমা' else 'সংশোধন করে আবার জমা' end)));
+  insert into docs(coll,id,data) values('pexp',did,x) on conflict(coll,id) do update set data=excluded.data, updated_at=now();
+  delete from docs v where v.coll='vch' and v.data->>'x'=did and not exists(select 1 from jsonb_array_elements(rs) z where z->>'v'=v.id);
+  perform public.exp_log('প্রকল্পের খরচ জমা: '||n||' · '||coalesce(pr->>'title','')||' · ৳'||tt);
+  return (x - 'acc' - 'tx')||jsonb_build_object('ptitle',pr->>'title');
+end $$;
+
+-- p_st: 'ok' (approve: writes the ledger; p_acc = the money account, p_self = 'back' (the account pays the leader's own money back) | 'don' (it was their donation)),
+-- p_rev = the length of the submission's history the approver was looking at: refused when the leader has changed it since.
+--       'rejected' (with a reason; an approved one: also voids its transactions, accountant / System Admin only), 'delete' (accountant / System Admin: removes it and its transactions)
+create or replace function public.decide_expense(p_id text, p_st text, p_note text, p_acc text, p_self text, p_rev int) returns jsonb language plpgsql security definer set search_path=public as $$
+declare u text:=public.my_uid(); full_ boolean:=coalesce(public.my_lvl(),'')='super' or public.perm('acc')='edit'; x jsonb; r jsonb; t jsonb; res jsonb:='[]'::jsonb; ids jsonb:='[]'::jsonb;
+  pre text; seqn int; did text; ms bigint:=(extract(epoch from clock_timestamp())*1000)::bigint; note text:=left(trim(coalesce(p_note,'')),500); slf numeric; k int:=0;
+begin
+  if u is null or not public.can_approve_exp() then raise exception 'not allowed'; end if;
+  select data into x from docs where coll='pexp' and id=p_id for update; if x is null then raise exception 'invalid: not found'; end if;
+  if p_st='ok' then
+    if x->>'st'<>'pending' then raise exception 'not allowed: already decided'; end if;
+    if p_rev is distinct from jsonb_array_length(x->'hist') then raise exception 'changed: the submission was corrected meanwhile'; end if;
+    if not exists(select 1 from docs where coll='acct' and id=coalesce(p_acc,'') and coalesce((data->>'on')::boolean,true)) then raise exception 'invalid: account'; end if;
+    select coalesce(sum((z->>'a')::numeric),0) into slf from jsonb_array_elements(x->'rows') z where z->>'src'='self';
+    if slf>0 and coalesce(p_self,'') not in ('back','don') then raise exception 'invalid: own money'; end if;
+    perform pg_advisory_xact_lock(hashtext('no:tx'));
+    pre:='TX'||to_char(now() at time zone 'Asia/Dhaka','YY');
+    select coalesce(max((split_part(data->>'no','-',2))::int),0) into seqn from docs where coll='tx' and data->>'no' like pre||'-%' and split_part(data->>'no','-',2) ~ '^[0-9]+$';
+    for r in select value from jsonb_array_elements(x->'rows') loop
+      -- money the leader already had from the organisation is not new income; own money is income only when it was a donation
+      continue when r->>'k'='in' and (r->>'src'='prev' or (r->>'src'='self' and p_self<>'don'));
+      did:=gen_random_uuid()::text; seqn:=seqn+1; k:=k+1;
+      t:=jsonb_build_object('id',did,'no',pre||'-'||lpad(seqn::text,4,'0'),'d',coalesce(nullif(r->>'d',''),x->>'d'),'amount',r->'a','acc',p_acc,'proj',x->>'proj','pid',x->>'pid','pname',x->>'pname',
+        'ref',x->>'no','rep',p_id,'st','ok','by',x->>'by','at',ms+k,'cby',u,'cat_at',ms);
+      if r->>'k'='out' then t:=t||jsonb_build_object('kind','out','cat','প্রকল্প ব্যয়','head',r->>'h','party','','method','rep','note',r->>'n','vch',r->>'v');
+      elsif r->>'src'='self' then t:=t||jsonb_build_object('kind','in','cat','অনুদান','ctype','don','party','','method','self','pledge','','note',coalesce(nullif(r->>'n',''),'প্রকল্পে নিজ তহবিল থেকে খরচ'));
+      else t:=t||jsonb_build_object('kind','in','cat','তৃতীয় পক্ষের অনুদান','ctype','third','party',r->>'n','method','rep','pledge','','note','প্রকল্পের রিপোর্ট থেকে'); end if;
+      insert into docs(coll,id,data) values('tx',did,t);
+      res:=res||jsonb_build_array(t); ids:=ids||to_jsonb(did);
+    end loop;
+    x:=x||jsonb_build_object('st','ok','acc',p_acc,'selfm',case when slf>0 then p_self else '' end,'tx',ids);
+  elsif p_st='rejected' then
+    if note='' then raise exception 'invalid: reason'; end if;
+    if x->>'st'='ok' and not full_ then raise exception 'not allowed: only the accountant or the System Admin can undo an approval'; end if;
+    if x->>'st' not in ('pending','ok') then raise exception 'not allowed: already decided'; end if;
+    if p_rev is distinct from jsonb_array_length(x->'hist') then raise exception 'changed: the submission was corrected meanwhile'; end if;
+    if x->>'st'='ok' then
+      for r in select data from docs where coll='tx' and data->>'rep'=p_id and data->>'st'<>'void' for update loop
+        t:=r||jsonb_build_object('st','void','vnote',note,'vby',u,'vat',ms);
+        update docs set data=t, updated_at=now() where coll='tx' and id=t->>'id'; res:=res||jsonb_build_array(t);
+      end loop;
+    end if;
+    x:=x||jsonb_build_object('st','rejected');
+  elsif p_st='delete' then
+    if not full_ then raise exception 'not allowed'; end if;
+    select coalesce(jsonb_agg(id),'[]'::jsonb) into ids from docs where coll='tx' and data->>'rep'=p_id;
+    delete from docs where coll='tx' and data->>'rep'=p_id;
+    delete from docs where coll='vch' and data->>'x'=p_id;
+    delete from docs where coll='pexp' and id=p_id;
+    perform public.exp_log('প্রকল্পের খরচ মোছা: '||(x->>'no')||' · '||coalesce(x->>'pname','')||' · ৳'||(x->>'tout')||' · লেনদেন '||jsonb_array_length(ids)||' টি');
+    return jsonb_build_object('x',null,'tx','[]'::jsonb,'del',ids);
+  else raise exception 'invalid'; end if;
+  x:=x||jsonb_build_object('hist',coalesce(x->'hist','[]'::jsonb)||jsonb_build_array(jsonb_build_object('t',ms,'by',u,'st',p_st,'n',note)));
+  update docs set data=x, updated_at=now() where coll='pexp' and id=p_id;
+  perform public.exp_log('প্রকল্পের খরচ '||case p_st when 'ok' then 'অনুমোদন: ' else 'বাতিল: ' end||(x->>'no')||' · '||coalesce(x->>'pname','')||' · ৳'||(x->>'tout')||case when note<>'' then ' – '||note else '' end);
+  return jsonb_build_object('x',x,'tx',res,'del','[]'::jsonb);
+end $$;
+
+-- one voucher picture: for those who may see the accounts, the submitter and the project's present leader
+create or replace function public.get_voucher(p_id text) returns text language sql stable security definer set search_path=public as $$
+  select v.data->>'img' from docs v join docs x on x.coll='pexp' and x.id=v.data->>'x' left join docs p on p.coll='proj' and p.id=x.data->>'proj'
+  where v.coll='vch' and v.id=p_id and public.my_uid() is not null
+    and (public.perm('acc')<>'none' or (public.my_pid() is not null and (x.data->>'pid'=public.my_pid() or p.data->>'leader'=public.my_pid()))) $$;
+
+-- budget, fund target, progress and leader of a project: also for the accountant, who cannot edit the project itself
+create or replace function public.save_project_finance(p_id text, p jsonb) returns jsonb language plpgsql security definer set search_path=public as $$
+declare x jsonb; b jsonb; B2 jsonb:='[]'::jsonb; l text:=coalesce(p->>'leader',''); g numeric; o jsonb;
+begin
+  if public.my_uid() is null or not (public.perm('acc')='edit' or public.perm('proj')='edit') then raise exception 'not allowed'; end if;
+  select data into x from docs where coll='proj' and id=p_id for update; if x is null then raise exception 'invalid'; end if;
+  if l<>'' and l is distinct from (x->>'leader') and not exists(select 1 from docs where coll='ppl' and id=l and data->>'type'='vol' and coalesce((data->>'core')::boolean,false)) then
+    raise exception 'invalid: the leader must be a core volunteer'; end if;
+  if coalesce(p->>'goal','0') !~ '^[0-9]{1,10}(\.[0-9]{1,2})?$' or coalesce(p->>'progress','0') !~ '^[0-9]{1,3}$' or jsonb_typeof(p->'budget') is distinct from 'array' or jsonb_array_length(p->'budget')>100 then raise exception 'invalid'; end if;
+  for b in select value from jsonb_array_elements(p->'budget') loop
+    if coalesce(trim(b->>'h'),'')='' or coalesce(b->>'a','0') !~ '^[0-9]{1,10}(\.[0-9]{1,2})?$' then raise exception 'invalid: budget'; end if;
+    B2:=B2||jsonb_build_array(jsonb_build_object('h',left(trim(b->>'h'),120),'a',coalesce(b->>'a','0')::numeric));
+  end loop;
+  o:=jsonb_build_object('goal',coalesce(p->>'goal','0')::numeric,'progress',least(100,coalesce(p->>'progress','0')::int),'budget',B2,'leader',l);
+  update docs set data=x||o, updated_at=now() where coll='proj' and id=p_id;
+  return o;
+end $$;
+revoke execute on function public.can_approve_exp(), public.exp_log(text), public.my_expenses(), public.submit_expense(jsonb), public.decide_expense(text,text,text,text,text,int), public.get_voucher(text), public.save_project_finance(text,jsonb) from public, anon, authenticated;
+grant execute on function public.my_expenses(), public.submit_expense(jsonb), public.decide_expense(text,text,text,text,text,int), public.get_voucher(text), public.save_project_finance(text,jsonb) to authenticated;
 
 -- =====================================================================
 -- DEFAULT DATA (new project) and UPGRADE of v1 data. Every statement is idempotent.

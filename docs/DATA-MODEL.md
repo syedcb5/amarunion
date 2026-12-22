@@ -113,3 +113,21 @@ Settings live on the project record `proj` id `qard`: `appStart, appEnd` (applic
 - **Result photo:** `API.result` / RPC `get_result_ed` return `photo` only with consent.
   - New applications store `pubr` (consent covering the result page and the success list) alongside `pubok`.
   - For older applications, `pubok` (success list only) shows the photo only for scholarship winners.
+
+## v12 changes (December 2026): project expenses from project leaders
+- **Leader:** `proj.leader` = a core volunteer (`ppl` id), set in the project form or in "প্রকল্পের বাজেট". The public site never receives it. Budget, target, progress and leader are saved with the RPC `save_project_finance`, because the accountant has no edit right on `proj`.
+- **Submissions (`pexp`):** `{id, no (PEyy-0001), at, by, pid, pname, proj, type:'one'|'rep', d, title, rows[], tin, tout, st:'pending'|'ok'|'rejected', hist[] {t,by,st,n}, acc, selfm, tx[]}`.
+  - In rows: `{k:'in', src:'prev'|'self'|'don', n, a}` (`API.EXP_SRC`): money already held from the organisation, own money, or a collected donation (`n` = donor).
+  - Out rows: `{k:'out', d, n, h (budget head), a, v (voucher id)}`. `tin` must be at least `tout`; the rest is what the leader still holds.
+- **Vouchers (`vch`):** `{id, x (pexp id), img}`. Not loaded with the panel's data; read one with `API.voucher(id)` (RPC `get_voucher`).
+- **Leader screen** `#pex` ("প্রকল্পের হিসাব"): `API.myExp()` / `API.expSubmit(p)` (RPCs `my_expenses`, `submit_expense`). Leaders have no read access to `acct`, `tx`, `bill`, `pledge`, `pexp` or `vch`. They can correct a waiting or rejected submission.
+- A new form sends its own id (`nid`), so sending it again after a lost answer corrects the stored submission instead of filing a second one.
+- **Decision** (`#acc/pex`): `API.expDecide(d,user,id,st,note,acc,self,rev)` (RPC `decide_expense`). `rev` = the length of `hist` the approver was looking at; the decision is refused when the leader has corrected the submission since.
+  - `ok`: trustee, accountant (`acc` = edit) or System Admin. Out rows and `don` rows become `tx` with `rep` = submission id and `method:'rep'`. Own money becomes a donation (`self='don'`, `method:'self'`) or is paid back from the account (`self='back'`, no income entry). `prev` is never income.
+  - `rejected` (reason required): undoing an approved one also voids its `tx`; accountant and System Admin only.
+  - `delete`: removes the submission, its vouchers and its `tx`; accountant and System Admin only.
+- Voiding or deleting one `tx` that has `rep` applies to the whole submission, so own-money pairs stay balanced; such a `tx` cannot be edited alone.
+- **Saving (cloud):** if a new `tx.no` is already used in the database, `push()` gives the new entries the next free numbers and tries again (`renum`). A changed project first takes over the fields someone else saved meanwhile (`mergeProj`), so an open project form does not undo a newer budget or leader.
+- **Loan fund:** `out` entries of the project `qard` lower the amount available for loans (`qardFin().spent`).
+- **Accountant** may now delete transactions (policy `docs_delete`); before, only the System Admin could.
+- **Dashboard:** the "আমার অনুমোদনের অপেক্ষায়" list opens uncollapsed and can be collapsed; the choice lasts until the browser tab is closed.

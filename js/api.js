@@ -113,7 +113,7 @@ const ALOK=()=>[];
 /* project status: a 'সম্পন্ন' (completed) project leaves the home page and is listed under "সম্পন্ন প্রকল্প" on the projects page */
 const PSTAT=['চলমান','আবেদন চলছে','পরিকল্পনাধীন','শীঘ্রই আসছে','সম্পন্ন'];
 const isDone=p=>!!p&&(p.status=='সম্পন্ন'||p.done===true);
-const SEED=()=>({roles:DR(),log:[],apps:[],vol:[],edu:[],qh:[],acct:[],tx:[],bill:[],pledge:[],
+const SEED=()=>({roles:DR(),log:[],apps:[],vol:[],edu:[],qh:[],acct:[],tx:[],bill:[],pledge:[],pexp:[],vch:[],
 users:[],
 set:{name:'আমার ইউনিয়ন-দরগাপাশা',tag:'সুশিক্ষায় গড়ুন জাতি, সততায় গড়ুন দেশ, সাম্য-মৈত্রী-ঐক্যে গড়ুন ইউনিয়নের পরিবেশ',phone:'+447984983421',email:'amarunion.org@gmail.com',addr:'দরগাপাশা-৩০০১, শান্তিগঞ্জ, সুনামগঞ্জ',fb:'https://www.facebook.com/amaruniondargapasha',unions:UNIONS.slice(),mv:10,acc:ACCSET()},
 home:HOME(),prog:PROG(),alok:ALOK(),
@@ -297,11 +297,11 @@ const sum=(a,f)=>a.reduce((s,x)=>s+(+(f?f(x):x)||0),0);
 function pledgeDue(d,p){const exp=periods(p.start,p.freq,p.end)*(+p.amount||0),paid=sum(okTx(d).filter(t=>t.kind=='in'&&t.pledge==p.id),t=>t.amount);return{id:p.id,pid:p.pid,proj:p.proj||'',amount:+p.amount||0,freq:p.freq,expected:exp,paid,due:Math.max(0,exp-paid)}}
 function projFin(d,p){const T=okTx(d),i=T.filter(t=>t.kind=='in'&&t.proj==p.id),o=T.filter(t=>t.kind=='out'&&t.proj==p.id),heads={};
  (p.budget||[]).forEach(b=>{heads[b.h]={h:b.h,budget:+b.a||0,spent:0}});o.forEach(t=>{const h=t.head||'অন্যান্য';(heads[h]=heads[h]||{h,budget:0,spent:0}).spent+=+t.amount||0});
- const budget=sum(p.budget||[],b=>b.a),inc=sum(i,t=>t.amount),exp=sum(o,t=>t.amount);return{id:p.id,title:p.title,goal:+p.goal||0,budget,inc,exp,bal:inc-exp,left:budget-exp,heads:Object.values(heads)}}
+ const budget=sum(p.budget||[],b=>b.a),inc=sum(i,t=>t.amount),exp=sum(o,t=>t.amount),pend=sum((d.pexp||[]).filter(x=>x.proj==p.id&&x.st=='pending'),x=>x.tout);return{id:p.id,title:p.title,goal:+p.goal||0,budget,inc,exp,pend,bal:inc-exp,left:budget-exp,heads:Object.values(heads)}}
 /* কর্জে হাসানা: a loan fund, not income/expense. fund = money given to the qard project; out = loans paid out; back = repayments. */
-function qardFin(d){const T=okTx(d),fund=sum(T.filter(t=>t.kind=='in'&&t.proj=='qard'),t=>t.amount),Q=(d.qh||[]).filter(x=>['disb','closed'].includes(x.st)&&x.loan),
+function qardFin(d){const T=okTx(d),fund=sum(T.filter(t=>t.kind=='in'&&t.proj=='qard'),t=>t.amount),spent=sum(T.filter(t=>t.kind=='out'&&t.proj=='qard'),t=>t.amount),Q=(d.qh||[]).filter(x=>['disb','closed'].includes(x.st)&&x.loan),
  out=sum(Q,x=>x.loan.amount),back=sum(Q,x=>sum(x.pays||[],p=>p.a)),S=Q.map(qSched).filter(Boolean);
- return{fund,out,back,outstanding:Math.max(0,out-back),available:fund-out+back,overdue:sum(S,s=>s.overdue),active:Q.filter(x=>x.st=='disb').length,closed:Q.filter(x=>x.st=='closed').length,
+ return{fund,spent,out,back,outstanding:Math.max(0,out-back),available:fund-spent-out+back,overdue:sum(S,s=>s.overdue),active:Q.filter(x=>x.st=='disb').length,closed:Q.filter(x=>x.st=='closed').length,
   pending:(d.qh||[]).filter(x=>['new','gok','rec','approved'].includes(x.st)).length,requested:sum((d.qh||[]).filter(x=>x.st=='approved'),x=>(x.loan||{}).amount||x.amount)}}
 /* whole-organisation summary for the accounts screen */
 function ledger(d){const A=(d.acct||[]),bal={};A.forEach(a=>{bal[a.id]=+a.open||0});
@@ -317,11 +317,11 @@ function ledger(d){const A=(d.acct||[]),bal={};A.forEach(a=>{bal[a.id]=+a.open||
   proj:(d.proj||[]).map(p=>projFin(d,p)),qard:qardFin(d)}}
 const txPub=t=>({id:t.id,no:t.no,d:t.d,kind:t.kind,pledge:t.pledge||'',ctype:t.ctype,cat:t.cat,amount:t.amount,proj:t.proj,party:t.party||'',method:t.method,ref:t.ref||'',st:t.st,note:t.note||'',at:t.at,rcv:t.rcv||'',rname:t.rname||'',pname:t.pname||'',dep:t.dep||null});
 /* public project record: no budget, only public updates */
-const pubProj=p=>{const x={...p};delete x.budget;delete x.benef;delete x.seq;x.updates=(p.updates||[]).filter(u=>u.aud!='donor');return x};
+const pubProj=p=>{const x={...p};delete x.budget;delete x.benef;delete x.seq;delete x.leader;x.updates=(p.updates||[]).filter(u=>u.aud!='donor');return x};
 /* what a logged-in donor (or a staff user with a linked person) sees: own giving, pledges, allowed projects */
 function portalOf(d,u){const me=(d.ppl||[]).find(p=>p.id==(u&&u.pid))||null,scope=me&&me.type=='donor'&&me.scope=='list'?(me.projs||[]):null;
  return{me:me&&{id:me.id,name:me.name,type:me.type,dkind:me.dkind||'',role:me.role||'',img:me.img||'',core:!!me.core},
-  tx:(d.tx||[]).filter(t=>(me&&t.pid==me.id)||(u&&t.by==u.uid)).map(txPub).sort((a,b)=>String(b.d).localeCompare(String(a.d))),
+  tx:(d.tx||[]).filter(t=>t.kind=='in'&&((me&&t.pid==me.id)||(u&&t.by==u.uid))).map(txPub).sort((a,b)=>String(b.d).localeCompare(String(a.d))),
   pledges:(d.pledge||[]).filter(p=>me&&p.pid==me.id).map(p=>({...p,...pledgeDue(d,p)})),
   projects:(d.proj||[]).filter(p=>p.show!==false&&(!scope||scope.includes(p.id))).sort(byOrd).map(p=>({id:p.id,title:p.title,cat:p.cat,status:p.status,desc:p.desc,img:p.img||'',progress:+p.progress||0,updates:p.updates||[],videos:p.videos||[],fin:projFin(d,p)})),
   acc:{payinfo:(((d.set||{}).acc)||ACCSET()).payinfo},
@@ -334,7 +334,8 @@ function finishPortal(r){r=r||{};const me=r.me,acc=r.acc||{},d={tx:(r.tx||[]).ma
  r.pledges=(r.pledges||[]).map(p=>({...p,...pledgeDue(d,p)}));
  r.projects=(r.projects||[]).map(p=>{const heads={};(p.budget||[]).forEach(b=>{heads[b.h]={h:b.h,budget:+b.a||0,spent:0}});Object.entries(p.heads||{}).forEach(([h,v])=>{(heads[h]=heads[h]||{h,budget:0,spent:0}).spent=+v||0});
   const budget=sum(p.budget||[],b=>b.a),inc=+p.inc||0,exp=+p.exp||0;const x={...p,fin:{id:p.id,title:p.title,goal:+p.goal||0,budget,inc,exp,bal:inc-exp,left:budget-exp,heads:Object.values(heads)}};delete x.budget;delete x.heads;delete x.inc;delete x.exp;return x});
- r.tx=r.tx||[];return r}
+ /* giving only: a project leader's approved expenses carry their name too */
+ r.tx=(r.tx||[]).filter(t=>t.kind=='in');return r}
 function mkContribution(d,u,p){const me=(d.ppl||[]).find(x=>x.id==(u&&u.pid)),ct=CTYPES[p.ctype]?p.ctype:'',a=Math.round(+p.amount||0);
  if(!u||!ct||!(a>0)||a>10000000||(ct=='third'&&!norm(p.party))||(ct=='fee'&&!(me&&MEMBER_T.includes(me.type))))throw new Error('invalid');
  if(p.proj&&!(d.proj||[]).some(x=>x.id==p.proj))throw new Error('invalid');
@@ -348,6 +349,47 @@ function cashDeposit(d,u,ids,acc,dd,ref){const role=(d.roles||[]).find(r=>r.id==
  if(!u||!a||!Array.isArray(ids)||!ids.length)throw new Error('invalid');const T=ids.map(id=>(d.tx||[]).find(t=>t.id==id));
  if(T.some(t=>!t||t.st!='held'||!(sup||(u.pid&&t.rcv==u.pid))))throw new Error('not allowed');
  const dep={d:/^\d{4}-\d\d-\d\d$/.test(dd||'')?dd:today(),ref:norm(ref).slice(0,80),by:u.uid,at:Date.now()};T.forEach(t=>{t.st='ok';t.acc=a.id;t.dep={...dep}});return T}
+/* ===================== v12: project expenses =====================
+   proj.leader = the person (core volunteer) who runs the project. The leader submits one expense (type 'one') or a full in/out report (type 'rep').
+   pexp: {id, no (PEyy-0001), at, by, pid, pname, proj, type, d, title, rows[], tin, tout, st: 'pending'|'ok'|'rejected', hist[], acc, selfm, tx[]}
+   rows: {k:'in', src, n, a} with src 'prev' (money the leader already had from the organisation) | 'self' (own money) | 'don' (collected donation, n = donor)
+         {k:'out', d, n (description), h (budget head), a, v (voucher id in vch)}.  The money received must cover the spending.
+   Approval (trustee, accountant = 'acc' edit, or System Admin) writes the ledger: every 'out' row and every 'don' row is a tx with rep = pexp id;
+   'self' becomes a donation (selfm 'don') or nothing (selfm 'back': the account pays the leader back); 'prev' is never new income. */
+const EXP_SRC={prev:'আগের ব্যালান্স',self:'নিজ তহবিল',don:'সংগৃহীত অনুদান'};
+const expAll=d=>{const r=(d.roles||[]);return u=>{const x=r.find(z=>z.id==(u&&u.role))||{};return{full:x.perm==='all'||(x.perm||{}).acc=='edit',ok:x.perm==='all'||x.lvl=='trustee'||(x.perm||{}).acc=='edit'}}};
+const expLog=(d,u,a)=>{(d.log=d.log||[]).unshift({id:IDS(),t:Date.now(),u:u.uid,a});d.log.length=Math.min(d.log.length,200)};
+function expOf(d,u){const me=(d.ppl||[]).find(p=>p.id==(u&&u.pid)),P=me?(d.proj||[]).filter(p=>p.leader==me.id).sort(byOrd):[],L=P.map(p=>p.id);
+ return{me:me?me.id:null,projects:P.map(p=>({id:p.id,title:p.title,status:p.status||'',fin:projFin(d,p)})),
+  list:me?(d.pexp||[]).filter(x=>x.pid==me.id||L.includes(x.proj)).map(x=>{const y={...x,ptitle:((d.proj||[]).find(p=>p.id==x.proj)||{}).title||x.proj};delete y.acc;delete y.tx;return y}).sort((a,b)=>(b.at||0)-(a.at||0)):[]}}
+function mkExpense(d,u,p){const me=(d.ppl||[]).find(x=>x.id==(u&&u.pid)),pr=(d.proj||[]).find(x=>x.id==p.proj),D8=/^\d{4}-\d\d-\d\d$/,m2=v=>Math.round(v*100)/100;
+ if(!me||!pr||pr.leader!=me.id)throw new Error('not allowed: only the project leader can submit');
+ if(!['one','rep'].includes(p.type)||!Array.isArray(p.rows)||p.rows.length<2||p.rows.length>120||(p.type=='one'&&p.rows.length!=2)||(p.type=='rep'&&!norm(p.title)))throw new Error('invalid');
+ const nid=!p.id&&/^[A-Za-z0-9_-]{8,60}$/.test(p.nid||'')?p.nid:'',o=(d.pexp||[]).find(x=>x.id==(p.id||nid))||null;if((p.id&&!o)||(o&&(o.pid!=me.id||!['pending','rejected'].includes(o.st))))throw new Error('not allowed: already decided');
+ const id=o?o.id:nid||'e'+IDS(),dd=D8.test(p.d||'')?p.d:today(),nv=[],rows=p.rows.map(r=>{const a=+r.a;if(!(a>0)||a>99999999||m2(a)!==a)throw new Error('invalid: amount');
+  if(r.k=='in'&&EXP_SRC[r.src]){if(r.src=='don'&&!norm(r.n))throw new Error('invalid: donor name');return{k:'in',src:r.src,n:norm(r.n).slice(0,200),a}}
+  if(r.k!='out')throw new Error('invalid');if(!norm(r.n))throw new Error('invalid: description');let v='';
+  if(r.img){if(r.img.length>900000||!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(r.img))throw new Error('invalid: picture');v='v'+IDS();nv.push({id:v,x:id,img:r.img})}else if(r.v&&(d.vch||[]).some(z=>z.id==r.v&&z.x==id))v=r.v;
+  return{k:'out',d:D8.test(r.d||'')?r.d:dd,n:norm(r.n).slice(0,300),h:(pr.budget||[]).some(b=>b.h==r.h)?r.h:'',a,v}});
+ const tin=m2(sum(rows.filter(r=>r.k=='in'),r=>r.a)),tout=m2(sum(rows.filter(r=>r.k=='out'),r=>r.a));
+ if(!(tout>0)||tin<tout||(p.type=='one'&&(tin!=tout||rows.some(r=>r.src=='don'))))throw new Error('invalid: money received must cover the spending');
+ const pre='PE'+String(new Date().getFullYear()).slice(2)+'-',no=o?o.no:pre+String(Math.max(0,...(d.pexp||[]).filter(x=>String(x.no||'').startsWith(pre)).map(x=>+String(x.no).slice(pre.length)||0))+1).padStart(4,'0');
+ const x={id,no,at:o?o.at:Date.now(),by:u.uid,pid:me.id,pname:me.name,proj:pr.id,type:p.type,d:dd,title:norm(p.title).slice(0,200),rows,tin,tout,st:'pending',hist:[...((o&&o.hist)||[]),{t:Date.now(),by:u.uid,st:'pending',n:o?'সংশোধন করে আবার জমা':'জমা'}]};
+ d.pexp=(d.pexp||[]).filter(z=>z.id!=id).concat(x);d.vch=(d.vch||[]).filter(z=>z.x!=id||rows.some(r=>r.v==z.id)).concat(nv);expLog(d,u,'প্রকল্পের খরচ জমা: '+no+' · '+pr.title+' · ৳'+tout);return x}
+function decideExpense(d,u,id,st,note,acc,self,rev){const R=expAll(d)(u),x=(d.pexp||[]).find(z=>z.id==id),t0=Date.now(),same=()=>{if(rev!==(x.hist||[]).length)throw new Error('changed: the submission was corrected meanwhile')};note=norm(note).slice(0,500);let out=[];
+ if(!u||!R.ok)throw new Error('not allowed');if(!x)throw new Error('invalid: not found');
+ if(st=='ok'){if(x.st!='pending')throw new Error('not allowed: already decided');same();if(!(d.acct||[]).some(a=>a.id==acc&&a.on!==false))throw new Error('invalid: account');
+  const own=sum(x.rows.filter(r=>r.src=='self'),r=>r.a);if(own>0&&!['back','don'].includes(self))throw new Error('invalid: own money');
+  x.rows.filter(r=>r.k=='out'||r.src=='don'||(r.src=='self'&&self=='don')).forEach((r,i)=>{const t={id:'t'+IDS()+i,no:txNo(d),d:r.d||x.d,amount:r.a,acc,proj:x.proj,pid:x.pid,pname:x.pname,ref:x.no,rep:x.id,st:'ok',by:x.by,at:t0+i+1,cby:u.uid,cat_at:t0};
+   Object.assign(t,r.k=='out'?{kind:'out',cat:'প্রকল্প ব্যয়',head:r.h,party:'',method:'rep',note:r.n,vch:r.v}:r.src=='self'?{kind:'in',cat:CTCAT.don,ctype:'don',party:'',method:'self',pledge:'',note:r.n||'প্রকল্পে নিজ তহবিল থেকে খরচ'}:{kind:'in',cat:CTCAT.third,ctype:'third',party:r.n,method:'rep',pledge:'',note:'প্রকল্পের রিপোর্ট থেকে'});
+   (d.tx=d.tx||[]).push(t);out.push(t)});
+  Object.assign(x,{st:'ok',acc,selfm:own>0?self:'',tx:out.map(t=>t.id)})}
+ else if(st=='rejected'){if(!note)throw new Error('invalid: reason');if(x.st=='ok'&&!R.full)throw new Error('not allowed: only the accountant or the System Admin can undo an approval');if(!['pending','ok'].includes(x.st))throw new Error('not allowed: already decided');same();
+  if(x.st=='ok')out=(d.tx||[]).filter(t=>t.rep==id&&t.st!='void').map(t=>Object.assign(t,{st:'void',vnote:note,vby:u.uid,vat:t0}));x.st='rejected'}
+ else if(st=='delete'){if(!R.full)throw new Error('not allowed');const del=(d.tx||[]).filter(t=>t.rep==id).map(t=>t.id);d.tx=(d.tx||[]).filter(t=>t.rep!=id);d.vch=(d.vch||[]).filter(v=>v.x!=id);d.pexp=d.pexp.filter(z=>z.id!=id);
+  expLog(d,u,'প্রকল্পের খরচ মোছা: '+x.no+' · '+x.pname+' · ৳'+x.tout+' · লেনদেন '+del.length+' টি');return{x:null,tx:[],del}}
+ else throw new Error('invalid');
+ (x.hist=x.hist||[]).push({t:t0,by:u.uid,st,n:note});expLog(d,u,'প্রকল্পের খরচ '+(st=='ok'?'অনুমোদন: ':'বাতিল: ')+x.no+' · '+x.pname+' · ৳'+x.tout+(note?' – '+note:''));return{x,tx:out,del:[]}}
 /* v9: every admin-panel user can fill their own public profile (People). Linked person = user.pid; without one a hidden person is created
    (type from the role: trustee / core volunteer / donor / volunteer) and the System Admin decides whether it shows on the website. */
 const PROF_F=['name','role','bio','phone','email','village','img'];
@@ -417,6 +459,12 @@ async myProfile(){const u=await L.session();if(!u)throw new Error('login');const
 async saveProfile(d,u,p){const me=saveProfile(d,u,p);const s=L.get();const i=(s.ppl||[]).findIndex(x=>x.id==me.id);if(i>=0)s.ppl[i]={...me};else s.ppl.push({...me});const us=(s.users||[]).find(x=>x.uid==u.uid);if(us)us.pid=me.id;L.put(s);return me},
 /* held cash -> bank, on the caller's data d (admin): saves to storage too, so the portal/my screens see it at once */
 async cashDeposit(d,u,ids,acc,dd,ref){const T=cashDeposit(d,u,ids,acc,dd,ref);const s=L.get();T.forEach(t=>{const i=(s.tx||[]).findIndex(x=>x.id==t.id);if(i>=0)s.tx[i]={...t}});L.put(s);return T.map(txPub)},
+/* v12 project expenses: the leader's page works on storage (an admin screen must reload its data afterwards); decisions work on the caller's data d */
+async myExp(){const u=await L.session();if(!u)throw new Error('login');return expOf(L.get(),u)},
+async expSubmit(p){const u=await L.session(),d=L.get();if(!u)throw new Error('login');const x=mkExpense(d,u,p);L.put(d);return x},
+async expDecide(d,u,id,st,note,acc,self,rev){const r=decideExpense(d,u,id,st,note,acc,self,rev);L.put(d);return r},
+async voucher(id){return((L.get().vch||[]).find(v=>v.id==id)||{}).img||''},
+async saveFin(d,id,o){const p=(d.proj||[]).find(x=>x.id==id);Object.assign(p,o);return p},
 async load(){return L.get()},async save(d){L.put(d)},async getBc(x){return x.bc||''},async createUser(){throw new Error('local mode')}};
 /* ---------------- CLOUD driver (Supabase REST) ---------------- */
 let SNAP={},PREV=null,Q=Promise.resolve();
@@ -426,14 +474,33 @@ async function rest(path,o,t){o=o||{};
  try{return await go(t)}catch(e){if(t&&(e.status==401||/JWT/i.test(e.message))&&await refresh())return go(tk());throw e}}
 async function refresh(){const rt=sessionStorage.getItem('au_rt');if(!rt)return false;try{const r=await rest('/auth/v1/token?grant_type=refresh_token',{method:'POST',body:JSON.stringify({refresh_token:rt})});sessionStorage.setItem('au_tok',r.access_token);sessionStorage.setItem('au_rt',r.refresh_token);return true}catch(e){return false}}
 const rpc=(fn,a)=>rest('/rest/v1/rpc/'+fn,{method:'POST',body:JSON.stringify(a||{})},tk());
-const ARR=['apps','vol','edu','qh','acct','tx','bill','pledge','proj','ppl','cm','news','spn','alok','roles','log','prog','ed'],ONE=['set','home'],ser=x=>JSON.stringify(x,(k,v)=>k[0]=='_'&&k!='_v7'?undefined:v);
+const ARR=['apps','vol','edu','qh','acct','tx','bill','pledge','pexp','proj','ppl','cm','news','spn','alok','roles','log','prog','ed'],ONE=['set','home'],ser=x=>JSON.stringify(x,(k,v)=>k[0]=='_'&&k!='_v7'?undefined:v);
+/* A ledger number is given in this browser. If another login, or an approval on the server, used it first, the database refuses the save:
+   the new entries then get the next free numbers (also in their log lines). d._ren = {old: new} lets the panel show them. */
+async function renum(d,docs,lgs,t){const N=docs.filter(u=>u.coll=='tx'&&!SNAP[u.key]),S=[],map={};if(!N.length)return false;
+ for(let o=0;;o+=1000){const r=await rest('/rest/v1/docs?select=id,no:data->>no&coll=eq.tx&order=id.asc',{headers:{Range:o+'-'+(o+999)}},t);S.push(...r);if(r.length<1000)break}
+ for(const u of N){const x=(d.tx||[]).find(z=>z.id==u.id);if(!x||!S.some(s=>s.no==x.no&&s.id!=x.id))continue;const no=txNo({tx:[...S,...d.tx]});map[x.no]=no;x.no=no;u.s=ser(x)}
+ if(!Object.keys(map).length)return false;
+ lgs.forEach(u=>{const x=(d.log||[]).find(z=>z.id==u.id);if(x){x.a=String(x.a).replace(/TX\d\d-\d+/g,m=>map[m]||m);u.s=ser(x)}});d._ren={...(d._ren||{}),...map};return true}
+/* A project is edited in two places: its own form, and budget / leader / progress in the accounts. A save sends the whole record, so the parts
+   not changed here first take what someone else saved meanwhile. */
+async function mergeProj(d,docs,t){const P=docs.filter(u=>u.coll=='proj'&&SNAP[u.key]);if(!P.length)return;
+ const r=await rest('/rest/v1/docs?select=id,data&coll=eq.proj&id=in.('+P.map(u=>encodeURIComponent('"'+String(u.id).replace(/["\\]/g,'\\$&')+'"')).join(',')+')',{},t);
+ for(const u of P){const s=(r.find(z=>z.id==u.id)||{}).data,x=(d.proj||[]).find(z=>z.id==u.id);if(!s)continue;const b=JSON.parse(SNAP[u.key]),m=JSON.parse(u.s);
+  for(const k of new Set([...Object.keys(s),...Object.keys(m)])){const v=ser(m[k]);if(v!==ser(b[k])||v===ser(s[k]))continue;
+   if(x&&ser(x[k])===v){if(k in s)x[k]=s[k];else delete x[k]}if(k in s)m[k]=s[k];else delete m[k]}
+  u.s=ser(m)}}
 async function push(d){const t=tk(),up=[],del=[],seen={};
  const add=(coll,id,obj)=>{const key=coll+'|'+id,s=ser(obj);seen[key]=1;if(SNAP[key]!==s)up.push({coll,id,s,key})};
  ARR.forEach(k=>(d[k]||[]).forEach(x=>{if(!x.id)x.id=IDS();add(k,x.id,x)}));ONE.forEach(k=>add(k,'main',d[k]));
  for(const key in SNAP)if(!seen[key]&&!key.startsWith('u|')&&!(d.users||[]).some(u=>'u|'+u.id==key))del.push(key);
  /* log rows go in their own plain insert: staff may add to the log but not read it, and an upsert (on_conflict) needs read access */
  const lgs=up.filter(u=>u.coll=='log'),docs=up.filter(u=>u.coll!='log');
- for(let i=0;i<docs.length;i+=100){const b=docs.slice(i,i+100);await rest('/rest/v1/docs?on_conflict=coll,id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:'['+b.map(u=>JSON.stringify({coll:u.coll,id:String(u.id),data:JSON.parse(u.s)})).join(',')+']'},t);b.forEach(u=>{SNAP[u.key]=u.s})}
+ await mergeProj(d,docs,t);
+ for(let i=0,n=0;i<docs.length;i+=100){const b=docs.slice(i,i+100);
+  try{await rest('/rest/v1/docs?on_conflict=coll,id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:'['+b.map(u=>JSON.stringify({coll:u.coll,id:String(u.id),data:JSON.parse(u.s)})).join(',')+']'},t)}
+  catch(e){if(n++<3&&/docs_no_unique/.test(e.message)&&await renum(d,docs,lgs,t)){i-=100;continue}throw e}
+  b.forEach(u=>{SNAP[u.key]=u.s})}
  if(lgs.length){const put=L=>rest('/rest/v1/docs',{method:'POST',headers:{Prefer:'return=minimal'},body:'['+L.map(u=>JSON.stringify({coll:'log',id:String(u.id),data:JSON.parse(u.s)})).join(',')+']'},t);
   /* 409: the row already arrived, only its answer was lost (weak connection) */
   try{await put(lgs)}catch(e){if(e.status!=409)throw e;for(const u of lgs)try{await put([u])}catch(e2){if(e2.status!=409)throw e2}}
@@ -443,7 +510,7 @@ async function push(d){const t=tk(),up=[],del=[],seen={};
  for(const key in uk)if(uk[key]!==1)await rest('/rest/v1/profiles?on_conflict=user_id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({user_id:uk[key].id,uid:uk[key].uid,name:uk[key].name,role:uk[key].role,pid:uk[key].pid||null,active:!!uk[key].on})},t);
  for(const key in SNAP)if(key.startsWith('u|')&&!uk[key]){const id=key.slice(2);await rest('/rest/v1/profiles?user_id=eq.'+encodeURIComponent(id),{method:'DELETE'},t);delete SNAP[key]}}
 /* modules whose 'edit' right allows writing a collection, where the names differ (can_edit in schema.sql) */
-const CAN_W={apps:['apps','res'],ed:['sch','res'],qh:['qard'],acct:['acc'],tx:['acc'],bill:['acc'],pledge:['acc','donor'],roles:[],log:[]};
+const CAN_W={apps:['apps','res'],ed:['sch','res'],qh:['qard'],acct:['acc'],tx:['acc'],bill:['acc'],pledge:['acc','donor'],pexp:[],roles:[],log:[]};
 const K={mode:'cloud',
 content:()=>rpc('public_content'),
 apply:(kind,p)=>rpc('submit_application',{kind,payload:p}),
@@ -468,8 +535,16 @@ pledge:p=>rpc('save_pledge',{p}),
 myProfile:()=>rpc('get_my_profile',{}),
 async saveProfile(d,u,p){const me=await rpc('save_my_profile',{p});if(me&&me.id){const i=(d.ppl||[]).findIndex(x=>x.id==me.id);if(i>=0)d.ppl[i]=me;else (d.ppl=d.ppl||[]).push(me);SNAP['ppl|'+me.id]=ser(me);if(u)u.pid=me.id;const us=(d.users||[]).find(x=>u&&x.uid==u.uid);if(us){us.pid=me.id;SNAP['u|'+us.id]=ser({uid:us.uid,name:us.name,role:us.role,on:us.on,pid:us.pid||''})}}return me},
 async cashDeposit(d,u,ids,acc,dd,ref){const r=await rpc('confirm_cash_deposit',{p_ids:ids,p_acc:acc,p_d:dd||'',p_ref:ref||''})||[];(r||[]).forEach(t=>{const i=(d.tx||[]).findIndex(x=>x.id==t.id);if(i>=0){d.tx[i]=t;SNAP['tx|'+t.id]=ser(t)}});return r},
+/* v12 project expenses: everything runs on the server; the results are mirrored into d and the snapshot, so they are not saved a second time */
+async myExp(){const r=await rpc('my_expenses',{})||{};r.projects=(r.projects||[]).map(p=>{const heads={};(p.budget||[]).forEach(b=>{heads[b.h]={h:b.h,budget:+b.a||0,spent:0}});Object.entries(p.heads||{}).forEach(([h,v])=>{(heads[h]=heads[h]||{h,budget:0,spent:0}).spent=+v||0});
+ const budget=sum(p.budget||[],b=>b.a),exp=+p.exp||0;return{id:p.id,title:p.title,status:p.status,fin:{id:p.id,title:p.title,budget,exp,pend:+p.pend||0,left:budget-exp,heads:Object.values(heads)}}});r.list=r.list||[];return r},
+expSubmit:p=>rpc('submit_expense',{p}),
+async expDecide(d,u,id,st,note,acc,self,rev){const r=await rpc('decide_expense',{p_id:id,p_st:st,p_note:note||'',p_acc:acc||'',p_self:self||'',p_rev:rev??null}),put=(k,x)=>{const i=d[k].findIndex(z=>z.id==x.id);if(i>=0)d[k][i]=x;else d[k].push(x);SNAP[k+'|'+x.id]=ser(x)},rm=(k,i)=>{d[k]=d[k].filter(z=>z.id!=i);delete SNAP[k+'|'+i]};
+ if(r.x)put('pexp',r.x);else rm('pexp',id);(r.tx||[]).forEach(t=>put('tx',t));(r.del||[]).forEach(i=>rm('tx',i));return r},
+voucher:id=>rpc('get_voucher',{p_id:id}),
+async saveFin(d,id,o){const r=await rpc('save_project_finance',{p_id:id,p:o}),p=(d.proj||[]).find(x=>x.id==id),k='proj|'+id;if(p)Object.assign(p,r);if(SNAP[k])SNAP[k]=ser(Object.assign(JSON.parse(SNAP[k]),r));return p},
 async volDecide(d,u,id,st,note){const r=await rpc('decide_volunteer',{p_id:id,p_st:st,p_note:note});const i=d.vol.findIndex(x=>x.id==id);if(i>=0&&r.v){d.vol[i]=r.v;SNAP['vol|'+id]=ser(r.v)}if(r.p){d.ppl.push(r.p);SNAP['ppl|'+r.p.id]=ser(r.p)}return r},
-async load(){const t=tk(),rows=[];for(let o=0;;o+=1000){const r=await rest('/rest/v1/docs?select=coll,id,data&coll=neq.bc&order=coll.asc,id.asc',{headers:{Range:o+'-'+(o+999)}},t);rows.push(...r);if(r.length<1000)break}
+async load(){const t=tk(),rows=[];for(let o=0;;o+=1000){const r=await rest('/rest/v1/docs?select=coll,id,data&coll=not.in.(bc,vch)&order=coll.asc,id.asc',{headers:{Range:o+'-'+(o+999)}},t);rows.push(...r);if(r.length<1000)break}
  const d=seed(false);ARR.forEach(k=>{d[k]=[]});let had={};
  rows.forEach(x=>{had[x.coll]=1;if(ONE.includes(x.coll)||x.coll=='sch')d[x.coll]=x.data;else if(d[x.coll])d[x.coll].push(x.data)});
  if(!had.home)delete d.home;
@@ -490,5 +565,5 @@ save(d){const p=Q.catch(()=>{}).then(()=>push(d));Q=p;return p},
 async getBc(x){const r=await rest('/rest/v1/docs?coll=eq.bc&id=eq.'+encodeURIComponent(x.id)+'&select=data',{},tk());return r&&r[0]?r[0].data.img:''},
 async setPassword(id,pw){await rpc('set_user_password',{p_user:id,p_pass:pw})},
 async createUser(email,pw,name,role,pid){const r=await rest('/auth/v1/signup',{method:'POST',body:JSON.stringify({email,password:pw})});const id=r.id||(r.user&&r.user.id);if(!id)throw new Error('Signup failed - check Supabase Auth settings');await rest('/rest/v1/profiles',{method:'POST',headers:{Prefer:'return=minimal'},body:JSON.stringify({user_id:id,uid:email,name,role,pid:pid||null,active:true})},tk());SNAP['u|'+id]=ser({uid:email,name,role,on:true,pid:pid||''});return id}};
-const API=CLOUD?K:L;Object.assign(API,{ANIMS,PAGES,pageHero,BNF_F,PHERO,AWARDS,AW_CAT,UNIONS,awName,ALOK,ALOKP,byOrd,QNMAX,QDEF,PCARD,PROF_F,QMAXD,QPLAN,qPlan,addDays,PSTAT,isDone,receivers,isRcv,isCashDon,svg,iconName,SIC_LIST,MEMBER_T,ledger,projFin,qardFin,pledgeDue,periods,ACCSET,METHODS,CTYPES,VOL_ST,canVol,txNo,portalOf,today,pubProj,qSched,canSet,winState,PTYPES,QARD,SBS_ST,QH_ST,SEED:seed,DR,siteUrl,IDS,PX,ranking,migrate,closedEd,noPrefix,certNo,exEd,HOME,PROG,MODS});window.API=API;
+const API=CLOUD?K:L;Object.assign(API,{EXP_SRC,ANIMS,PAGES,pageHero,BNF_F,PHERO,AWARDS,AW_CAT,UNIONS,awName,ALOK,ALOKP,byOrd,QNMAX,QDEF,PCARD,PROF_F,QMAXD,QPLAN,qPlan,addDays,PSTAT,isDone,receivers,isRcv,isCashDon,svg,iconName,SIC_LIST,MEMBER_T,ledger,projFin,qardFin,pledgeDue,periods,ACCSET,METHODS,CTYPES,VOL_ST,canVol,txNo,portalOf,today,pubProj,qSched,canSet,winState,PTYPES,QARD,SBS_ST,QH_ST,SEED:seed,DR,siteUrl,IDS,PX,ranking,migrate,closedEd,noPrefix,certNo,exEd,HOME,PROG,MODS});window.API=API;
 })();
